@@ -47,18 +47,17 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ vars.MAXGRAPH_RELEASE_APP_ID }}
+          client-id: ${{ vars.MAXGRAPH_RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.MAXGRAPH_RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
 
       # ---------------------------------------------------------------------------------------------------------------
       # Signed commit
       # ---------------------------------------------------------------------------------------------------------------
+      # A file at the root: in a new untracked folder, git status reports the folder, which the action then fails to read
       - name: Change a file
         if: startsWith(inputs.test, 'signed-commit')
-        run: |
-          mkdir -p test-data
-          echo "run ${GITHUB_RUN_ID}, attempt ${GITHUB_RUN_ATTEMPT}" > test-data/commit.txt
+        run: echo "run ${GITHUB_RUN_ID}, attempt ${GITHUB_RUN_ATTEMPT}" > test-commit.txt
 
       - name: Move main after the checkout
         if: inputs.test == 'signed-commit-on-moved-branch'
@@ -66,7 +65,7 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           content=$(echo "moved by run ${GITHUB_RUN_ID}" | base64)
-          gh api -X PUT "repos/${GITHUB_REPOSITORY}/contents/test-data/moved-${GITHUB_RUN_ID}.txt" \
+          gh api -X PUT "repos/${GITHUB_REPOSITORY}/contents/test-moved-${GITHUB_RUN_ID}.txt" \
             -f message="test: move main during run ${GITHUB_RUN_ID}" -f content="$content" -f branch=main \
             --jq '"main moved to \(.commit.sha), the checkout is still at '"${GITHUB_SHA}"'"'
 
@@ -79,7 +78,7 @@ jobs:
           commit_message: "test: signed commit from run ${{ github.run_id }}"
           repo: ${{ github.repository }}
           branch: main
-          file_pattern: test-data
+          file_pattern: test-commit.txt
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
 
