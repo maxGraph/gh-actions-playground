@@ -1,0 +1,163 @@
+name: Test release hypotheses
+
+# Tests the behaviours that ADR 0005 of maxGraph relies on, with the maxgraph-release GitHub App:
+# - signed-commit: a commit created through the GitHub API with planetscale/ghcommit-action is accepted on the
+#   protected main branch and is signed ("Verified");
+# - signed-commit-on-moved-branch: the same commit fails when main moved after the checkout, so that a pull request
+#   merged during a release run is never released;
+# - tag-with-rest-api: a lightweight tag created with POST /git/refs and the App token starts the "On tag" workflow;
+# - tag-with-git-push: the fallback, the same tag pushed with git and the App token.
+# Tags cannot be deleted (ruleset "tags - general"), so each tag test needs a new tag name.
+on:
+  workflow_dispatch:
+    inputs:
+      test:
+        description: Hypothesis to test
+        type: choice
+        options:
+          - signed-commit
+          - signed-commit-on-moved-branch
+          - tag-with-rest-api
+          - tag-with-git-push
+      tag:
+        description: Tag to create, tag tests only. It cannot be deleted afterwards, use a new one each time (v0.0.1, v0.0.2...)
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: test-release-hypotheses
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read # to find the run of the "On tag" workflow
+    env:
+      TEST: ${{ inputs.test }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get an installation token of the App
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.MAXGRAPH_RELEASE_APP_ID }}
+          private-key: ${{ secrets.MAXGRAPH_RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      # ---------------------------------------------------------------------------------------------------------------
+      # Signed commit
+      # ---------------------------------------------------------------------------------------------------------------
+      - name: Change a file
+        if: startsWith(inputs.test, 'signed-commit')
+        run: |
+          mkdir -p test-data
+          echo "run ${GITHUB_RUN_ID}, attempt ${GITHUB_RUN_ATTEMPT}" > test-data/commit.txt
+
+      - name: Move main after the checkout
+        if: inputs.test == 'signed-commit-on-moved-branch'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          content=$(echo "moved by run ${GITHUB_RUN_ID}" | base64)
+          gh api -X PUT "repos/${GITHUB_REPOSITORY}/contents/test-data/moved-${GITHUB_RUN_ID}.txt" \
+            -f message="test: move main during run ${GITHUB_RUN_ID}" -f content="$content" -f branch=main \
+            --jq '"main moved to \(.commit.sha), the checkout is still at '"${GITHUB_SHA}"'"'
+
+      - name: Commit through the GitHub API
+        id: commit
+        if: startsWith(inputs.test, 'signed-commit')
+        continue-on-error: ${{ inputs.test == 'signed-commit-on-moved-branch' }}
+        uses: planetscale/ghcommit-action@a6b150b81dca5dd027baa898604418eec9e11465 # v0.2.22
+        with:
+          commit_message: "test: signed commit from run ${{ github.run_id }}"
+          repo: ${{ github.repository }}
+          branch: main
+          file_pattern: test-data
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+
+      - name: Check that the commit is signed
+        if: inputs.test == 'signed-commit'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_HASH: ${{ steps.commit.outputs.commit-hash }}
+        run: |
+          if [ -z "$COMMIT_HASH" ]; then
+            echo "::error::No commit created"
+            exit 1
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/commits/${COMMIT_HASH}" \
+            --jq '{sha, author: .commit.author.name, committer: .commit.committer.name, verification: .commit.verification}' \
+            | tee commit.json
+          if [ "$(jq -r .verification.verified commit.json)" != "true" ]; then
+            echo "::error::The commit is not verified"
+            exit 1
+          fi
+          echo "::notice::Commit ${COMMIT_HASH} created on main and verified"
+
+      - name: Check that the commit failed
+        if: inputs.test == 'signed-commit-on-moved-branch'
+        env:
+          OUTCOME: ${{ steps.commit.outcome }}
+        run: |
+          if [ "$OUTCOME" != "failure" ]; then
+            echo "::error::The commit was created although main moved after the checkout"
+            exit 1
+          fi
+          echo "::notice::The commit failed as expected, main having moved after the checkout"
+
+      # ---------------------------------------------------------------------------------------------------------------
+      # Tag
+      # ---------------------------------------------------------------------------------------------------------------
+      - name: Check the tag input
+        if: startsWith(inputs.test, 'tag-')
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The tag input must look like v1.2.3, got '$TAG'"
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$TAG" > /dev/null; then
+            echo "::error::The tag $TAG already exists, choose another one"
+            exit 1
+          fi
+
+      - name: Create the tag with the REST API
+        if: inputs.test == 'tag-with-rest-api'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${TAG}" -f sha="${GITHUB_SHA}" \
+            --jq '"created \(.ref) on \(.object.sha)"'
+
+      - name: Push the tag with git
+        if: inputs.test == 'tag-with-git-push'
+        env:
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          git tag "$TAG" "$GITHUB_SHA"
+          git push "https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/${TAG}"
+
+      - name: Check that the tag started the "On tag" workflow
+        if: startsWith(inputs.test, 'tag-')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in $(seq 1 12); do
+            run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/on-tag.yml/runs?event=push&per_page=20" \
+              --jq "[.workflow_runs[] | select(.head_branch == \"${TAG}\")][0] // empty | \"\(.html_url) actor=\(.actor.login)\"")
+            if [ -n "$run" ]; then
+              echo "::notice::The tag ${TAG} started the On tag workflow: ${run}"
+              exit 0
+            fi
+            echo "No run yet for ${TAG}, attempt ${attempt}/12"
+            sleep 10
+          done
+          echo "::error::No run of the On tag workflow for ${TAG} after 2 minutes"
+          exit 1

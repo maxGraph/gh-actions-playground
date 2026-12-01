@@ -1,0 +1,28 @@
+name: On tag
+
+# Stands for the release workflows of maxGraph (npm publication, GitHub release), which run on the same trigger.
+# It only logs who and what started it: the point is to know whether a tag created by the GitHub App starts it.
+on:
+  push:
+    tags:
+      - v*
+
+permissions: {}
+
+jobs:
+  log:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Log the event
+        env:
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          echo "event:            $EVENT_NAME"
+          echo "ref:              $REF"
+          echo "sha:              $SHA"
+          echo "actor:            $ACTOR"
+          echo "triggering actor: $TRIGGERING_ACTOR"
