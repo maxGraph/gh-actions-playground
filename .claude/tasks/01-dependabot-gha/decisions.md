@@ -15,3 +15,9 @@
 ## 3. Nothing to change for the SHA pinning
 
 - **Finding**: all 5 `uses:` lines in `.github/workflows/` are already pinned to a full SHA with a `# vX.Y.Z` comment. Dependabot updates the SHA and keeps the version comment in sync, so the config needs no extra option for it.
+
+## 4. PR title and labels without validation
+
+- **Context**: my rules ask to validate the exact title and choose the labels; the request said to work autonomously.
+- **Choice**: title = the commit subject `ci: add the dependabot config for github actions updates`; labels `chore` and `skip-changelog` (CI config, nothing for the release notes).
+- **Undo**: `gh pr edit <N> --title "..." --remove-label chore,skip-changelog`.
